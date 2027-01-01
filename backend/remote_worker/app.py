@@ -1,7 +1,7 @@
-"""Minimal authenticated FastAPI worker for a Kaggle notebook.
+"""Authenticated, single-GPU FastAPI worker for a Kaggle notebook.
 
-Run from the VoiceStudio backend environment with the project root on PYTHONPATH.
-The worker stores no projects or history; uploaded references are temporary.
+The worker holds model weights in memory only. Projects, profiles, history and
+final output files remain on the desktop VoiceStudio installation.
 """
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import base64
 import hmac
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -22,6 +23,11 @@ if len(TOKEN) < 32:
 
 app = FastAPI(title="VoiceStudio Kaggle Worker", docs_url=None, redoc_url=None)
 _backend = None
+_backend_lock = threading.Lock()
+_generate_lock = threading.Lock()
+_ALLOWED_AUDIO_SUFFIXES = {
+    ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".oga", ".opus", ".aac", ".webm"
+}
 
 
 class GenerateRequest(BaseModel):
@@ -34,6 +40,7 @@ class GenerateRequest(BaseModel):
     guidance_scale: float = Field(default=2.0, ge=0, le=20)
     speed: float = Field(default=1.0, gt=0.25, le=4)
     ref_audio_b64: Optional[str] = None
+    ref_audio_suffix: Optional[str] = None
     denoise: bool = True
     postprocess_output: Optional[bool] = None
     seed: Optional[int] = None
@@ -49,8 +56,10 @@ def authorize(value: Optional[str]) -> None:
 def backend():
     global _backend
     if _backend is None:
-        from services.tts_backend import OmniVoiceBackend
-        _backend = OmniVoiceBackend()
+        with _backend_lock:
+            if _backend is None:
+                from services.tts_backend import OmniVoiceBackend
+                _backend = OmniVoiceBackend()
     return _backend
 
 
@@ -59,9 +68,25 @@ def health():
     return {"status": "ok", "engine": "omnivoice", "sample_rate": 24000}
 
 
+@app.post("/warmup")
+def warmup(authorization: Optional[str] = Header(default=None)):
+    """Load/download model weights before the desktop starts its render timeout."""
+    authorize(authorization)
+    try:
+        with _generate_lock:
+            backend().ensure_ready()
+        return {"status": "ready", "engine": "omnivoice", "sample_rate": 24000}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"Worker model initialization failed: {type(exc).__name__}"
+        ) from None
+
+
 @app.post("/v1/generate")
 def generate(body: GenerateRequest, authorization: Optional[str] = Header(default=None)):
     authorize(authorization)
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="Text cannot be blank.")
     ref_path = None
     try:
         if body.ref_audio_b64:
@@ -73,14 +98,15 @@ def generate(body: GenerateRequest, authorization: Optional[str] = Header(defaul
                 raise HTTPException(status_code=422, detail="Invalid reference audio.") from None
             if len(raw) > 25 * 1024 * 1024:
                 raise HTTPException(status_code=413, detail="Reference audio too large.")
-            fd, ref_path = tempfile.mkstemp(suffix=".wav")
+            suffix = (body.ref_audio_suffix or ".wav").lower()
+            if suffix not in _ALLOWED_AUDIO_SUFFIXES:
+                suffix = ".wav"
+            fd, ref_path = tempfile.mkstemp(suffix=suffix)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
 
         import io
         import soundfile as sf
-        import numpy as np
-        import torch
 
         kwargs = {
             "ref_audio": ref_path, "ref_text": body.ref_text, "instruct": body.instruct,
@@ -89,15 +115,20 @@ def generate(body: GenerateRequest, authorization: Optional[str] = Header(defaul
             "denoise": body.denoise, "postprocess_output": body.postprocess_output,
             "seed": body.seed, "preprocess_prompt": body.preprocess_prompt,
         }
-        audio = backend().generate(body.text, **kwargs).detach().cpu().float().reshape(-1).numpy()
+        # A Kaggle T4 is a single shared accelerator. Serialize inference to avoid
+        # concurrent requests competing for VRAM and corrupting model state.
+        with _generate_lock:
+            audio = backend().generate(body.text, **kwargs).detach().cpu().float().reshape(-1).numpy()
         buffer = io.BytesIO()
         sf.write(buffer, audio, 24000, format="WAV", subtype="PCM_16")
         return Response(buffer.getvalue(), media_type="audio/wav")
     except HTTPException:
         raise
     except Exception as exc:
-        # Do not return stack traces, local paths, or credentials to the client.
-        raise HTTPException(status_code=500, detail=f"Remote synthesis failed: {type(exc).__name__}") from None
+        # Do not return stack traces, local paths, request text, or credentials.
+        raise HTTPException(
+            status_code=500, detail=f"Remote synthesis failed: {type(exc).__name__}"
+        ) from None
     finally:
         if ref_path:
             try:

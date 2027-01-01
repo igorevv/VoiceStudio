@@ -1,55 +1,38 @@
 # VoiceStudio Remote GPU Worker — Kaggle
 
-This notebook is a GPU-side worker only. Keep the VoiceStudio desktop app, database,
-voice profiles, project files and generated-output library on the Windows PC.
+This notebook runs **only the OmniVoice inference worker**. Keep VoiceStudio, its database,
+voice profiles, project files and generated outputs on the Windows PC.
 
-## 1. Start a Kaggle notebook
-- Create a Kaggle Notebook and select GPU (T4; one GPU is sufficient for the first test).
-- Add the VoiceStudio source as a notebook input or clone the repository in the notebook.
-- Install the backend dependencies using the project's documented setup. Do not install
-  a second unrelated VoiceStudio server or copy your local database to Kaggle.
+## Before running
+1. Fork `igorevv/VoiceStudio` and keep the `remote-gpu-worker` branch.
+2. In Kaggle, create a Notebook, enable **GPU (T4)**, and turn **Internet** on in notebook settings.
+3. In Notebook **Add-ons → Secrets**, add `VOICESTUDIO_WORKER_TOKEN` with a random
+   value of at least 32 characters. Grant the notebook access to that secret.
+4. Run the notebook cells from top to bottom. The first setup can take several minutes.
 
-## 2. Configure the worker
-Set a random secret of at least 32 characters in the notebook environment. Do not commit it
-to GitHub or paste it into public notebook output.
+The notebook clones this branch, syncs the project's CUDA dependencies, launches the
+authenticated FastAPI worker, and starts a Cloudflare Quick Tunnel. It prints only the
+tunnel URL (never the bearer token). The URL changes whenever Kaggle restarts the session.
 
-```python
-import os, secrets
-os.environ["VOICESTUDIO_WORKER_TOKEN"] = secrets.token_urlsafe(48)
-print("Save this token privately; configure the same value on the Windows backend.")
-```
+## Configure the Windows backend
+Set the following environment variables for the process that launches VoiceStudio, then
+fully restart the app:
 
-Set the repository backend directory on PYTHONPATH and launch the worker:
+- `VOICESTUDIO_WORKER_URL`: the HTTPS tunnel URL printed by the notebook.
+- `VOICESTUDIO_WORKER_TOKEN`: the same secret stored in Kaggle.
+- `OMNIVOICE_TTS_BACKEND=omnivoice-kaggle`.
+- Optional `VOICESTUDIO_WORKER_TIMEOUT=900`.
 
-```python
-import os, sys, subprocess
-repo = "/kaggle/working/VoiceStudio"
-sys.path.insert(0, repo + "/backend")
-os.environ["PYTHONPATH"] = repo + "/backend"
-subprocess.Popen([
-    sys.executable, "-m", "uvicorn", "remote_worker.app:app",
-    "--app-dir", repo + "/backend", "--host", "0.0.0.0", "--port", "8765"
-])
-```
+Select **OmniVoice (remote Kaggle GPU)** in the normal TTS engine picker. The desktop
+process retains projects, profiles, history, local effects and final audio files.
 
-Expose port 8765 only through a trusted HTTPS tunnel. A Kaggle notebook's public output
-must never contain the bearer token. The tunnel URL can change between sessions; update
-the Windows worker URL when it does. Do not expose the worker directly to the public
-internet without HTTPS and access controls.
-
-## 3. Connect the Windows backend
-Configure these environment variables for the VoiceStudio backend process:
-
-- `VOICESTUDIO_WORKER_URL=https://your-private-tunnel-host`
-- `VOICESTUDIO_WORKER_TOKEN=<same-secret>`
-- `OMNIVOICE_TTS_BACKEND=omnivoice-kaggle`
-
-Restart the local backend after changing variables. The current adapter sends inference
-requests only; the desktop app remains responsible for local storage and history.
-
-## Limits and lifecycle
-Kaggle sessions are temporary and can stop or expire. Start the notebook before generating,
-check `GET /health`, and expect the tunnel URL to change after a restart. Do not rely on
-Kaggle as persistent storage. This first implementation is single-request/synchronous and
-caps reference audio at 25 MB. Do not run multiple concurrent jobs until queueing and
-GPU-memory behavior have been tested.
+## Operational notes
+- Keep the Kaggle notebook session alive while generating.
+- The T4 worker serializes requests to avoid concurrent VRAM use.
+- The first synthesis loads the model and can take longer than later requests.
+- Reference audio is transferred only for voice cloning, limited to 25 MB, and deleted
+  from the worker's temporary directory after synthesis.
+- The worker returns a complete WAV for each request. Cancellation does not yet interrupt
+  a request already executing on Kaggle.
+- This is an integration test path; do not treat secondary workflows (dub, batch, etc.)
+  as certified until separately tested.
