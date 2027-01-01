@@ -68,6 +68,20 @@ def health():
     return {"status": "ok", "engine": "omnivoice", "sample_rate": 24000}
 
 
+@app.post("/warmup")
+def warmup(authorization: Optional[str] = Header(default=None)):
+    """Load/download model weights before the desktop starts its render timeout."""
+    authorize(authorization)
+    try:
+        with _generate_lock:
+            backend().ensure_ready()
+        return {"status": "ready", "engine": "omnivoice", "sample_rate": 24000}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"Worker model initialization failed: {type(exc).__name__}"
+        ) from None
+
+
 @app.post("/v1/generate")
 def generate(body: GenerateRequest, authorization: Optional[str] = Header(default=None)):
     authorize(authorization)
