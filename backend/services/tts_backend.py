@@ -4755,6 +4755,8 @@ _LAZY_REGISTRY: dict[str, tuple[str, str]] = {
     # huggingface_hub + soundfile transitively when callers only need
     # the in-process OmniVoice. Resolves on first attribute / item access.
     "omnivoice-gguf": ("engines.omnivoice_gguf", "OmniVoiceGGUFBackend"),
+    # Remote inference only; desktop keeps projects, profiles and output storage.
+    "omnivoice-kaggle": ("engines.omnivoice_kaggle", "OmniVoiceKaggleBackend"),
     # Apple-Silicon MLX OmniVoice runner (native batched generate_batch).
     "omnivoice-mlx": ("engines.omnivoice_mlx", "OmniVoiceMLXBackend"),
     # Phase 3 Plan 03-01 (TTS-01): Supertonic-3 lives in its own engine
