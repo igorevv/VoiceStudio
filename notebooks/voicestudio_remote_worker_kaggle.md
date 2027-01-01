@@ -5,7 +5,7 @@ voice profiles, project files and generated outputs on the Windows PC.
 
 ## Before running
 1. Fork `igorevv/VoiceStudio` and keep the `remote-gpu-worker` branch.
-2. In Kaggle, create a Notebook and enable **GPU (T4)**.
+2. In Kaggle, create a Notebook, enable **GPU (T4)**, and turn **Internet** on in notebook settings.
 3. In Notebook **Add-ons → Secrets**, add `VOICESTUDIO_WORKER_TOKEN` with a random
    value of at least 32 characters. Grant the notebook access to that secret.
 4. Run the notebook cells from top to bottom. The first setup can take several minutes.
